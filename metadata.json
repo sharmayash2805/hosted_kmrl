@@ -1,0 +1,6 @@
+{
+  "name": "KMRL RISE - Smart Metro Operations & Fleet Induction",
+  "description": "Smart automation and fleet induction optimization system for Kochi Metro Rail Limited (KMRL), featuring genetic algorithm scheduling, maintenance job cards, branding priorities, and what-if disruption simulation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
