@@ -29,11 +29,25 @@ import {
 import { GeneticAlgorithmOptimizer, GAConfig } from './optimizationEngine';
 import { WhatIfSimulationEngine } from './simulationEngine';
 
-// Session token held in memory (not localStorage, per vibecoded_free.md item #40 & #50)
+// Base URL for decoupled deployments (Vercel Frontend + Render Backend).
+// In Vercel, set VITE_API_URL="https://<your-service>.onrender.com".
+// In local dev and unified preview, VITE_API_URL defaults to "" (same-origin /api/*).
+export const API_BASE_URL: string = (
+  typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_API_URL
+    ? String(import.meta.env.VITE_API_URL).trim().replace(/\/+$/, '')
+    : ''
+);
+
+export function apiUrl(endpoint: string): string {
+  const clean = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return `${API_BASE_URL}${clean}`;
+}
+
+// Session token held in memory (per zero-persistence security rules)
 let currentAuthToken: string | null = null;
 let currentActiveUser: UserAccount = INITIAL_USERS[0];
 
-// Local fallback stores if offline
+// Local fallback stores if offline or cold-starting
 let fallbackTrains: Train[] = buildInitialTrains();
 let fallbackFitness: FitnessCertificate[] = [...INITIAL_FITNESS];
 let fallbackJobCards: JobCard[] = [...INITIAL_JOB_CARDS];
@@ -61,6 +75,10 @@ function authHeaders(): Record<string, string> {
 }
 
 export const apiClient = {
+  getApiBaseUrl(): string {
+    return API_BASE_URL;
+  },
+
   getCurrentUser(): UserAccount {
     return currentActiveUser;
   },
@@ -69,10 +87,23 @@ export const apiClient = {
     return currentAuthToken;
   },
 
+  async checkBackendHealth(): Promise<{ ok: boolean; status?: string; service?: string }> {
+    try {
+      const res = await fetch(apiUrl('/api/health'), { signal: AbortSignal.timeout(6000) });
+      if (res.ok) {
+        const data = await res.json();
+        return { ok: true, status: data.status, service: data.service };
+      }
+    } catch {
+      // Backend may be sleeping on Render free tier
+    }
+    return { ok: false };
+  },
+
   async login(identifier: string, password: string): Promise<{ user: UserAccount; token: string }> {
     const cleanId = identifier.trim().toLowerCase();
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId, password }),
@@ -113,7 +144,7 @@ export const apiClient = {
 
   async getUsers(): Promise<UserAccount[]> {
     try {
-      const res = await fetch('/api/admin/users', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/admin/users'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.users) {
@@ -136,7 +167,7 @@ export const apiClient = {
     department: string;
     depotLocation: string;
   }): Promise<UserAccount> {
-    const res = await fetch('/api/admin/users', {
+    const res = await fetch(apiUrl('/api/admin/users'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(input),
@@ -150,7 +181,7 @@ export const apiClient = {
   },
 
   async updateUserStatus(id: string, status: 'Active' | 'Suspended'): Promise<UserAccount> {
-    const res = await fetch(`/api/admin/users/${id}/status`, {
+    const res = await fetch(apiUrl(`/api/admin/users/${id}/status`), {
       method: 'PUT',
       headers: authHeaders(),
       body: JSON.stringify({ status }),
@@ -165,7 +196,7 @@ export const apiClient = {
 
   async getAuditLogs(): Promise<AuditLogEntry[]> {
     try {
-      const res = await fetch('/api/admin/audit-logs', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/admin/audit-logs'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.logs) {
@@ -181,7 +212,7 @@ export const apiClient = {
 
   async getTrains(): Promise<Train[]> {
     try {
-      const res = await fetch('/api/trains', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/trains'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.trains) {
@@ -196,7 +227,7 @@ export const apiClient = {
   },
 
   async updateTrain(id: string, updates: Partial<Train>): Promise<Train> {
-    const res = await fetch(`/api/trains/${id}`, {
+    const res = await fetch(apiUrl(`/api/trains/${id}`), {
       method: 'PUT',
       headers: authHeaders(),
       body: JSON.stringify(updates),
@@ -212,7 +243,7 @@ export const apiClient = {
 
   async getFitnessCertificates(): Promise<FitnessCertificate[]> {
     try {
-      const res = await fetch('/api/fitness-certificates', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/fitness-certificates'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.certificates) {
@@ -227,7 +258,7 @@ export const apiClient = {
   },
 
   async updateCertificate(id: string, updates: Partial<FitnessCertificate>): Promise<FitnessCertificate> {
-    const res = await fetch(`/api/fitness-certificates/${id}`, {
+    const res = await fetch(apiUrl(`/api/fitness-certificates/${id}`), {
       method: 'PUT',
       headers: authHeaders(),
       body: JSON.stringify(updates),
@@ -243,7 +274,7 @@ export const apiClient = {
 
   async getJobCards(): Promise<JobCard[]> {
     try {
-      const res = await fetch('/api/job-cards', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/job-cards'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.jobCards) {
@@ -258,7 +289,7 @@ export const apiClient = {
   },
 
   async createJobCard(jobCard: Partial<JobCard>): Promise<JobCard> {
-    const res = await fetch('/api/job-cards', {
+    const res = await fetch(apiUrl('/api/job-cards'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(jobCard),
@@ -272,7 +303,7 @@ export const apiClient = {
   },
 
   async updateJobCard(id: string, updates: Partial<JobCard>): Promise<JobCard> {
-    const res = await fetch(`/api/job-cards/${id}`, {
+    const res = await fetch(apiUrl(`/api/job-cards/${id}`), {
       method: 'PUT',
       headers: authHeaders(),
       body: JSON.stringify(updates),
@@ -288,7 +319,7 @@ export const apiClient = {
 
   async getBranding(): Promise<BrandingContract[]> {
     try {
-      const res = await fetch('/api/branding', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/branding'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.branding) {
@@ -303,7 +334,7 @@ export const apiClient = {
   },
 
   async updateBranding(contractId: string, updates: Partial<BrandingContract>): Promise<BrandingContract> {
-    const res = await fetch(`/api/branding/${contractId}`, {
+    const res = await fetch(apiUrl(`/api/branding/${contractId}`), {
       method: 'PUT',
       headers: authHeaders(),
       body: JSON.stringify(updates),
@@ -319,7 +350,7 @@ export const apiClient = {
 
   async getMileage(): Promise<MileageRecord[]> {
     try {
-      const res = await fetch('/api/mileage', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/mileage'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.mileage) {
@@ -334,7 +365,7 @@ export const apiClient = {
   },
 
   async runOptimization(config?: GAConfig): Promise<OptimizationResult> {
-    const res = await fetch('/api/schedule/optimize', {
+    const res = await fetch(apiUrl('/api/schedule/optimize'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify(config || {}),
@@ -349,7 +380,7 @@ export const apiClient = {
 
   async getLatestOptimization(): Promise<OptimizationResult> {
     try {
-      const res = await fetch('/api/schedule/latest', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/schedule/latest'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.result) {
@@ -368,7 +399,7 @@ export const apiClient = {
   },
 
   async runSimulation(failures: FailureEvent[], criteria: 'mileage' | 'branding'): Promise<SimulationResult> {
-    const res = await fetch('/api/simulate', {
+    const res = await fetch(apiUrl('/api/simulate'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ failures, criteria }),
@@ -382,7 +413,7 @@ export const apiClient = {
 
   async getStaff(): Promise<StaffMember[]> {
     try {
-      const res = await fetch('/api/staff', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/staff'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.staff) {
@@ -398,7 +429,7 @@ export const apiClient = {
 
   async getAlerts(): Promise<AlertItem[]> {
     try {
-      const res = await fetch('/api/alerts', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/alerts'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.alerts) {
@@ -413,7 +444,7 @@ export const apiClient = {
   },
 
   async ackAlert(id: string): Promise<AlertItem[]> {
-    const res = await fetch('/api/alerts/ack', {
+    const res = await fetch(apiUrl('/api/alerts/ack'), {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ id }),
@@ -428,7 +459,7 @@ export const apiClient = {
 
   async getStats(): Promise<KMRLStats> {
     try {
-      const res = await fetch('/api/stats', { headers: authHeaders() });
+      const res = await fetch(apiUrl('/api/stats'), { headers: authHeaders() });
       if (res.ok) {
         const data = await res.json();
         if (data.stats) return data.stats;
@@ -462,7 +493,7 @@ export const apiClient = {
   },
 
   async resetData(): Promise<void> {
-    const res = await fetch('/api/reset-data', {
+    const res = await fetch(apiUrl('/api/reset-data'), {
       method: 'POST',
       headers: authHeaders(),
     });

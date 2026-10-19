@@ -1,6 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import {
@@ -260,21 +261,74 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '100kb' }));
 
-  // Security headers middleware (vibecoded_free.md item #49)
+  // Security headers & Cross-Origin Resource Sharing (CORS) for Vercel/Render
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
 
-    const allowedOrigin = process.env.CORS_ORIGIN || process.env.APP_URL || '';
     const requestOrigin = req.headers.origin;
-    if (requestOrigin && allowedOrigin && requestOrigin === allowedOrigin) {
-      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    const envCors = (process.env.CORS_ORIGIN || '').trim();
+    const appUrl = (process.env.APP_URL || '').trim();
+
+    let isOriginAllowed = false;
+    let allowOriginValue = '*';
+
+    if (!requestOrigin) {
+      // Non-browser or same-origin request (curl, Render health check, server-to-server)
+      isOriginAllowed = true;
+    } else if (envCors === '*' || !envCors) {
+      // Permissive in dev or when wildcard specified
+      isOriginAllowed = true;
+      allowOriginValue = requestOrigin;
+    } else {
+      const allowedOrigins = envCors.split(',').map(s => s.trim().toLowerCase());
+      if (appUrl) allowedOrigins.push(appUrl.toLowerCase());
+
+      const lowerReqOrigin = requestOrigin.toLowerCase();
+      if (
+        allowedOrigins.includes(lowerReqOrigin) ||
+        lowerReqOrigin.endsWith('.vercel.app') ||
+        lowerReqOrigin.includes('localhost') ||
+        lowerReqOrigin.includes('127.0.0.1')
+      ) {
+        isOriginAllowed = true;
+        allowOriginValue = requestOrigin;
+      }
+    }
+
+    if (isOriginAllowed && requestOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowOriginValue);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept');
+      if (allowOriginValue !== '*') {
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+      }
+      res.setHeader('Access-Control-Max-Age', '86400');
       res.setHeader('Vary', 'Origin');
     }
+
+    // Preflight OPTIONS requests respond immediately with 204
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+
     next();
+  });
+
+  // Health check endpoint for Render deployment monitoring and Vercel uptime checks
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({
+      status: 'ok',
+      service: 'KMRL RISE Metro Operations Backend',
+      timestamp: new Date().toISOString(),
+      uptimeSeconds: Math.floor(process.uptime()),
+      version: '1.0.0',
+      environment: process.env.NODE_ENV || 'development',
+      fleetTotal: trains.length,
+      activeAlerts: alerts.filter(a => !a.acknowledged).length,
+    });
   });
 
   // === 0. AUTHENTICATION & RBAC ENDPOINTS ===
@@ -902,12 +956,45 @@ async function startServer() {
     res.status(404).json({ success: false, error: 'API endpoint not found.' });
   });
 
-  // === VITE / STATIC SERVING ===
+  // === VITE / STATIC / STANDALONE API SERVING ===
   if (process.env.NODE_ENV === 'production') {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
-    });
+    const distDir = path.resolve(__dirname, 'dist');
+    const distIndex = path.resolve(distDir, 'index.html');
+    if (fs.existsSync(distIndex)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(distIndex);
+      });
+    } else {
+      // Standalone backend mode on Render without static bundle
+      app.get('/', (_req, res) => {
+        res.json({
+          service: 'KMRL RISE Metro Operations Backend API',
+          status: 'OPERATIONAL',
+          version: '1.0.0',
+          healthCheck: '/api/health',
+          documentation: 'Kochi Metro Rail Limited - AI Train Induction & Fleet Operations API',
+          endpoints: [
+            '/api/health',
+            '/api/auth/login',
+            '/api/auth/me',
+            '/api/trains',
+            '/api/stats',
+            '/api/schedule/optimize',
+            '/api/schedule/latest',
+            '/api/simulate',
+            '/api/branding',
+            '/api/fitness-certificates',
+            '/api/job-cards',
+            '/api/mileage',
+            '/api/staff',
+            '/api/alerts',
+            '/api/admin/users',
+            '/api/admin/audit-logs',
+          ],
+        });
+      });
+    }
   } else {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -916,9 +1003,25 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`KMRL RISE Server listening on http://0.0.0.0:${PORT}`);
   });
+
+  // Graceful shutdown handling for Render zero-downtime reboots
+  const gracefulShutdown = (signal: string) => {
+    console.log(`Received ${signal}. Shutting down KMRL RISE Server gracefully...`);
+    server.close(() => {
+      console.log('HTTP server closed. Exiting process.');
+      process.exit(0);
+    });
+    setTimeout(() => {
+      console.error('Force closing after timeout.');
+      process.exit(1);
+    }, 10000).unref();
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer().catch(err => {
